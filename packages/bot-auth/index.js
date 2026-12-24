@@ -69,7 +69,7 @@ export async function authenticateCatsCoBot(config, req, fetchImpl = fetch) {
   }
 }
 
-function normalizeCatsCoBaseUrl(value) {
+export function normalizeCatsCoBaseUrl(value) {
   let parsed;
   try {
     parsed = new URL(String(value ?? "").trim());
@@ -90,9 +90,9 @@ function validBotId(value) {
   return /^[A-Za-z0-9._:-]{1,160}$/.test(value);
 }
 
-async function readTextLimited(response, controller) {
+export async function readTextLimited(response, controller, limit = MAX_AUTH_RESPONSE_BYTES) {
   const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_AUTH_RESPONSE_BYTES) {
+  if (Number.isFinite(declared) && declared > limit) {
     controller.abort();
     throw authError("CatsCo Bot auth response is too large.", "BOT_AUTH_UPSTREAM_INVALID", 503);
   }
@@ -104,7 +104,7 @@ async function readTextLimited(response, controller) {
     const next = await reader.read();
     if (next.done) break;
     total += next.value.byteLength;
-    if (total > MAX_AUTH_RESPONSE_BYTES) {
+    if (total > limit) {
       controller.abort();
       throw authError("CatsCo Bot auth response is too large.", "BOT_AUTH_UPSTREAM_INVALID", 503);
     }

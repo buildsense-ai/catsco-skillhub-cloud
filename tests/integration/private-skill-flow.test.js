@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 import { createApiServer } from "../../apps/api/server.js";
 import { loadConfig } from "../../packages/config/index.js";
 import { closePools, createStore, getPool } from "../../packages/database/store.js";
+import { refreshScopes } from "../../packages/private-summaries/consent.js";
 import { processPrivateSummary } from "../../packages/private-summaries/worker.js";
 import { sha256 } from "../../packages/domain/index.js";
 import { computePrivateSkillContentHash } from "../../packages/private-skills/index.js";
@@ -20,11 +21,20 @@ let server;
 let baseUrl;
 let upstreamBaseUrl;
 let summaryConfig;
+let mounted = [];
 
 before(async () => {
   if (!databaseUrl) return;
   root = await fs.mkdtemp(path.join(os.tmpdir(), "skillhub-private-flow-"));
   upstream = http.createServer((req, res) => {
+    if (req.url.startsWith('/api/bots/skill-summary-owner?uid=42001') && req.headers.authorization === 'Bearer owner') {
+      res.end(JSON.stringify({ botId: '42001', ownerId: '91', ticket: 'read-only' }));
+      return;
+    }
+    if (req.url === '/api/bots/skill-summary-scope' && req.headers.authorization === 'Summary read-only') {
+      res.end(JSON.stringify({ botId: '42001', ownerId: '91', references: mounted }));
+      return;
+    }
     const key = String(req.headers.authorization ?? "").replace(/^ApiKey /, "");
     const uid = key === "bot-key-a" ? "42001" : key === "bot-key-b" ? "42002" : "";
     if (!uid) {
@@ -349,6 +359,58 @@ test("private summary cache is Bot scoped, deduplicated, version bound and revoc
     assert.equal((await metadata(first)).viewerSummary, undefined);
   } finally {
     await pool.query("DELETE FROM private_summary_grants WHERE authority=$1", [authority]);
+  }
+});
+
+test("owner enrollment follows only mounted versions and revokes outstanding leases", { skip: !databaseUrl }, async () => {
+  const store = createStore(summaryConfig);
+  const authority = upstreamBaseUrl;
+  const key = [authority, '42001'];
+  async function setting(body, authorization = 'Bearer owner') {
+    const response = await fetch(baseUrl + '/api/bots/skill-summaries?uid=42001', {
+      method: body ? 'PUT' : 'GET', headers: { authorization, 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    return { status: response.status, data: await response.json() };
+  }
+  const sentence = '帮助整理课堂笔记并提炼学习要点。';
+  async function backup(version) {
+    const body = packageBody('scope-' + suffix, '---\ndescription: ' + sentence + '\n---\n' + version);
+    const result = await request('PUT', '/api/bot/private-skill-packages', 'bot-key-a', '42001', body);
+    return { ...result.data.reference, contentHash: body.contentHash };
+  }
+  const first = await backup('first');
+  const second = await backup('second');
+  mounted = [first];
+  assert.equal((await setting({ enabled: true, revision: 'off' }, 'ApiKey bot-key-a')).status, 401);
+  assert.equal((await setting({ enabled: true, revision: 'off' }, 'Bearer friend')).status, 403);
+  assert.deepEqual((await setting()).data, { enabled: false, legacy: false, revision: 'off' });
+  await store.query("INSERT INTO private_summary_grants(authority,owner_bot_id,approval_ref) VALUES ($1,$2,'snapshot')", key);
+  try {
+    const old = (await setting()).data;
+    assert.equal(old.enabled, false);
+    assert.equal(old.legacy, true);
+    assert.equal((await setting({ enabled: true, revision: 'off' })).status, 409);
+    const active = (await setting({ enabled: true, revision: old.revision })).data;
+    assert.deepEqual(active, { enabled: true, legacy: false, revision: active.revision });
+    assert.equal(await refreshScopes(summaryConfig, store), 1);
+    assert.equal(await processPrivateSummary(summaryConfig, store), true);
+    const metadata = () => store.findPrivateSkillMetadata({ authority, ownerBotId: key[1], references: [first] });
+    assert.equal((await metadata())[0].viewerSummary, sentence);
+    assert.equal(await store.claimPrivateSummary(authority, null), undefined);
+    mounted = [second];
+    await store.query("UPDATE private_summary_grants SET refresh_at=now() WHERE authority=$1 AND owner_bot_id=$2", key);
+    await refreshScopes(summaryConfig, store);
+    assert.equal((await metadata())[0].viewerSummary, undefined);
+    const job = await store.claimPrivateSummary(authority, null);
+    assert.equal(job.version, second.version);
+    assert.equal((await setting({ enabled: false, revision: active.revision })).data.enabled, false);
+    await store.updateSummaryScope(active.revision, mounted);
+    assert.equal(await store.summaryLeaseValid(job), false);
+    assert.equal((await store.finishPrivateSummary(job, sentence)).rowCount, 0);
+    assert.equal(await store.claimPrivateSummary(authority, null), undefined);
+  } finally {
+    await store.query('DELETE FROM private_summary_grants WHERE authority=$1 AND owner_bot_id=$2', key);
   }
 });
 
