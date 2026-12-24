@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { mountedSkills, refreshScopes } from './consent.js';
 import { readPrivatePackage } from '../private-skills/index.js';
 import { readEntryFrontmatter } from '../publish-validation/index.js';
 import { containsSensitiveText, generateJson, recommendedDetailProvider } from '../recommended-details/worker.js';
@@ -49,6 +50,15 @@ export async function processPrivateSummary(config, store, {
   let summary = null;
   let retry = false;
   try {
+    if (job.owner_uid) {
+      const refs = await mountedSkills(config, job);
+      if (!refs?.some(r => r.skillId === job.skill_id && r.version === job.version && r.contentHash === job.content_hash)) {
+        await store.updateSummaryScope(job.setting_id, refs);
+        await store.cancelSummaryLease(job);
+        return true;
+      }
+      if (!await store.summaryLeaseValid(job)) return false;
+    }
     const version = await store.findPrivateSkillVersion({
       authority: job.authority, ownerBotId: job.owner_bot_id, skillId: job.skill_id, version: job.version
     });
@@ -76,7 +86,8 @@ export async function runPrivateSummaries(config, store, { once, signal }) {
   while (!signal.aborted) {
     let busy = false;
     try {
-      busy = await processPrivateSummary(config, store, { signal });
+      const count = await refreshScopes(config, store);
+      busy = await processPrivateSummary(config, store, { signal }) || count === 8;
     } catch {
       if (!signal.aborted) console.warn('Private Skill summary processing is unavailable.');
     }

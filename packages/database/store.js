@@ -165,7 +165,7 @@ export function createStore(config) {
     ...createPresentationStore({ query, tx }),
     ...createPresentationAssetStore({ query, tx }),
     ...createRecommendedDetailStore({ query, tx }),
-    ...createPrivateSummaryStore({ query }),
+    ...createPrivateSummaryStore({ query, tx }),
     ...createPublicationTaskStore({ query, tx }),
     ...createPublicationDescriptionDerivationStore({ query, tx }),
     ...createPublicationDescriptionCommitAdmission({ enabled: config.publicationDescriptionDerivation?.commitAdmissionEnabled === true, store: { query, tx } }),
@@ -2030,7 +2030,9 @@ export function createStore(config) {
          JOIN private_skills s ON s.id = v.private_skill_id
          JOIN requested r ON r.skill_id = s.skill_id AND r.version = v.version
          LEFT JOIN private_summary_grants consent ON consent.authority=s.authority AND consent.owner_bot_id=s.owner_bot_id
-           AND (consent.include_future OR v.content_hash=ANY(consent.approved_hashes))
+           AND ((consent.owner_uid IS NULL AND (consent.include_future OR v.content_hash=ANY(consent.approved_hashes)))
+             OR (consent.owner_uid IS NOT NULL AND v.id=ANY(consent.mounted_ids)
+                 AND consent.scope_checked_at>now()-interval '2 minutes'))
          LEFT JOIN private_skill_summaries summary ON summary.authority=consent.authority
            AND summary.owner_bot_id=s.owner_bot_id AND summary.content_hash=v.content_hash
            AND summary.status='ready'

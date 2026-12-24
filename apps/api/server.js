@@ -18,6 +18,7 @@ import {
   requirePermission,
   verifyPassword
 } from "../../packages/auth/index.js";
+import { ownerSetting } from "../../packages/private-summaries/consent.js";
 import { authenticateCatsCoBot } from "../../packages/bot-auth/index.js";
 import { loadConfig } from "../../packages/config/index.js";
 import { createStore, ensureRuntimeDirectories } from "../../packages/database/store.js";
@@ -457,6 +458,20 @@ export function createApiServer(config = loadConfig(), dependencies = {}) {
           ip
         });
         sendJson(res, reservation.created ? 201 : 200, privatePackageMetadata(packageValue));
+        return;
+      }
+
+      if (pathname === "/api/bots/skill-summaries" && ["GET", "PUT"].includes(req.method)) {
+        const bot = url.searchParams.get("uid");
+        const change = req.method === "PUT" ? await readJson(req, 512) : undefined;
+        if (change?.enabled === true) {
+          if (!config.privateSkills.readEnabled) {
+            throw new ValidationError("Private Skill metadata is unavailable.", "PRIVATE_SKILL_READS_DISABLED", 503);
+          }
+          requireAllowedPrivateSkillBot(config, bot);
+        }
+        const result = await ownerSetting(config, store, req, bot, change);
+        sendJson(res, 200, result, { "Cache-Control": "private, no-store" });
         return;
       }
 
