@@ -6,7 +6,8 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { createApiServer } from "../../apps/api/server.js";
 import { loadConfig } from "../../packages/config/index.js";
-import { closePools } from "../../packages/database/store.js";
+import { closePools, createStore, getPool } from "../../packages/database/store.js";
+import { processPrivateSummary } from "../../packages/private-summaries/worker.js";
 import { sha256 } from "../../packages/domain/index.js";
 import { computePrivateSkillContentHash } from "../../packages/private-skills/index.js";
 
@@ -18,6 +19,7 @@ let upstream;
 let server;
 let baseUrl;
 let upstreamBaseUrl;
+let summaryConfig;
 
 before(async () => {
   if (!databaseUrl) return;
@@ -49,6 +51,7 @@ before(async () => {
     mutationWriterSecret,
     nodeEnv: "test"
   });
+  summaryConfig = config;
   server = createApiServer(config);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -305,6 +308,48 @@ test("active idempotent private packages do not consume upload write quota", { s
   const limited = await requestAt(limitedBaseUrl, "PUT", "/api/bot/private-skill-packages", "bot-key-a", "42001", thirdBody);
   assert.equal(limited.status, 429);
   assert.equal(limited.data.error.code, "PRIVATE_SKILL_RATE_LIMITED");
+});
+
+test("private summary cache is Bot scoped, deduplicated, version bound and revocable", { skip: !databaseUrl }, async () => {
+  const pool = await getPool(summaryConfig);
+  const store = createStore(summaryConfig);
+  const authority = upstreamBaseUrl;
+  const id = `summary-${suffix}`;
+  const sentence = "把零散的笔记整理成清晰的会议纪要。";
+  const body = packageBody(id, `---\ndescription: ${sentence}\n---\n${suffix}`);
+  async function upload(bot, payload) {
+    const key = bot === '42001' ? 'bot-key-a' : 'bot-key-b';
+    const result = await request('PUT', '/api/bot/private-skill-packages', key, bot, payload);
+    assert.ok([200,201].includes(result.status));
+    return result.data.reference;
+  }
+  async function metadata(ref, bot = '42001') {
+    const key = bot === '42001' ? 'bot-key-a' : 'bot-key-b';
+    const result = await request('POST', '/api/bot/private-skill-metadata', key, bot, { references: [ref] });
+    assert.equal(result.status, 200);
+    return result.data.skills[0];
+  }
+  const first = await upload('42001', body);
+  const second = await upload('42002', body);
+  assert.equal(await store.claimPrivateSummary(authority, null), undefined);
+  await pool.query("INSERT INTO private_summary_grants(authority,owner_bot_id,approval_ref,include_future) VALUES ($1,'42001','test',true)", [authority]);
+  try {
+    assert.equal((await metadata(first)).viewerSummary, undefined);
+    for (let i = 0; i < 30 && await processPrivateSummary(summaryConfig, store); i++) { /* drain fixture */ }
+    assert.equal((await metadata(first)).viewerSummary, sentence);
+    assert.equal((await metadata(second, '42002')).viewerSummary, undefined);
+    assert.equal(await store.claimPrivateSummary(authority, null), undefined);
+    const next = await upload('42001', packageBody(id, "---\ndescription: 修改后的能力简介不会继承旧版本。\n---\n"));
+    assert.equal((await metadata(next)).viewerSummary, undefined);
+    const job = await store.claimPrivateSummary(authority, null);
+    assert.equal(await store.summaryLeaseValid(job), true);
+    await pool.query("DELETE FROM private_summary_grants WHERE authority=$1", [authority]);
+    assert.equal(await store.summaryLeaseValid(job), false);
+    assert.equal((await store.finishPrivateSummary(job, sentence)).rowCount, 0);
+    assert.equal((await metadata(first)).viewerSummary, undefined);
+  } finally {
+    await pool.query("DELETE FROM private_summary_grants WHERE authority=$1", [authority]);
+  }
 });
 
 function packageBody(localSkillId, text) {

@@ -49,6 +49,7 @@ import {
 import { createExaWebAnswerService } from "../../packages/web-answer/index.js";
 import { assertJsonOrigin, handlePresentationRequest } from "./presentations.js";
 import { recommendedDetailProvider } from "../../packages/recommended-details/worker.js";
+import { validSummary } from "../../packages/private-summaries/worker.js";
 import { createPublishValidationHandler, readRaw } from "./publish-validation.js";
 import { createPublicationTasksHandler } from "./publication-tasks.js";
 import { createPublicationControlHandler } from "./publication-control.js";
@@ -488,6 +489,7 @@ export function createApiServer(config = loadConfig(), dependencies = {}) {
             skillId: version.skillId,
             version: version.version,
             displayName: version.name,
+            ...(validSummary(version.viewerSummary) ? { viewerSummary: version.viewerSummary } : {}),
             revisionNumber: version.revisionNumber,
             changeSource: version.hasConversationMutation ? "conversation_mutation" : "runtime_backup",
             lastChangedAt: version.lastChangedAt || version.activatedAt || version.createdAt

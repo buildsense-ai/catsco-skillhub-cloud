@@ -10,6 +10,7 @@ import { createDelegatedPublicationScheduler } from '../../packages/publication-
 import { createPublicationReceiptDispatcher } from '../../packages/publication-delegation/receipt-worker.js';
 import { createPublicationDescriptionReleaseScheduler } from '../../packages/publication-description-derivations/commit-scheduler.js';
 import { runRecommendedDetails } from '../../packages/recommended-details/worker.js';
+import { runPrivateSummaries } from '../../packages/private-summaries/worker.js';
 
 // A Cloud acceptance receipt is historical evidence only. This lane never
 // grants a commit permit and never changes publication state by itself.
@@ -68,6 +69,7 @@ export async function startWorker(config = loadConfig(), { once = false } = {}) 
   const delegatedRun=delegated.run({once});
   const descriptionReleaseRun=descriptionRelease.run({once});
   const recommendationRun = runRecommendedDetails(config, taskStore, { once, signal: recommendationWorker.signal });
+  const privateRun = runPrivateSummaries(config, taskStore, { once, signal: recommendationWorker.signal });
   try {
     if (once) {
       const results = await processJobs(config);
@@ -75,6 +77,7 @@ export async function startWorker(config = loadConfig(), { once = false } = {}) 
       await delegatedRun;
       await descriptionReleaseRun;
       await recommendationRun;
+      await privateRun;
       console.log(JSON.stringify({ processed: results.length, results: results.map((item) => ({ jobId: item.job.id, type: item.job.type, status: item.status })) }, null, 2));
       return results;
     }
@@ -88,6 +91,7 @@ export async function startWorker(config = loadConfig(), { once = false } = {}) 
   } finally {
     recommendationWorker.abort();
     await recommendationRun;
+    await privateRun;
     await delegated.stop();
     await receiptDelivery.stop();
     await descriptionRelease.stop();

@@ -5,6 +5,7 @@ import { generateId, JobStatus, nowIso, sha256, ValidationError } from "../domai
 import { createPresentationStore, ensurePresentationSchema } from "../presentations/store.js";
 import { createPresentationAssetStore } from "../presentations/asset-store.js";
 import { createRecommendedDetailStore } from "../recommended-details/store.js";
+import { createPrivateSummaryStore } from "../private-summaries/store.js";
 import { createPublicationTaskStore } from "../publication-tasks/store.js";
 import { createPublicationDescriptionDerivationStore } from "../publication-description-derivations/store.js";
 import { createPublicationDescriptionCommitAdmission } from "../publication-description-derivations/commit-admission.js";
@@ -164,6 +165,7 @@ export function createStore(config) {
     ...createPresentationStore({ query, tx }),
     ...createPresentationAssetStore({ query, tx }),
     ...createRecommendedDetailStore({ query, tx }),
+    ...createPrivateSummaryStore({ query }),
     ...createPublicationTaskStore({ query, tx }),
     ...createPublicationDescriptionDerivationStore({ query, tx }),
     ...createPublicationDescriptionCommitAdmission({ enabled: config.publicationDescriptionDerivation?.commitAdmissionEnabled === true, store: { query, tx } }),
@@ -2023,10 +2025,15 @@ export function createStore(config) {
              AND v.status = 'active'
          )
          SELECT v.*, s.skill_id, s.authority, s.owner_bot_id, s.local_skill_id,
-                mutation.has_conversation_mutation, mutation.last_changed_at
+                mutation.has_conversation_mutation, mutation.last_changed_at, summary.summary AS viewer_summary
          FROM ranked_versions v
          JOIN private_skills s ON s.id = v.private_skill_id
          JOIN requested r ON r.skill_id = s.skill_id AND r.version = v.version
+         LEFT JOIN private_summary_grants consent ON consent.authority=s.authority AND consent.owner_bot_id=s.owner_bot_id
+           AND (consent.include_future OR v.content_hash=ANY(consent.approved_hashes))
+         LEFT JOIN private_skill_summaries summary ON summary.authority=consent.authority
+           AND summary.owner_bot_id=s.owner_bot_id AND summary.content_hash=v.content_hash
+           AND summary.status='ready'
          LEFT JOIN LATERAL (
            SELECT true AS has_conversation_mutation,
                   coalesce(m.activated_at, m.created_at) AS last_changed_at
@@ -2045,6 +2052,7 @@ export function createStore(config) {
       );
       const byReference = new Map(result.rows.map(row => {
         const version = mapPrivateSkillVersion(row);
+        if (row.viewer_summary) version.viewerSummary = row.viewer_summary;
         return [`${version.skillId}\0${version.version}`, version];
       }));
       return references
