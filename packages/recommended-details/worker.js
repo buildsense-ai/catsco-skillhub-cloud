@@ -58,7 +58,7 @@ function parseGeneratedDetail(raw, sources) {
   return content;
 }
 
-function containsSensitiveText(value) {
+export function containsSensitiveText(value) {
   return typeof value === 'string' ? unsafePublicText.test(value)
     : Boolean(value && typeof value === 'object' && Object.values(value).some(containsSensitiveText));
 }
@@ -79,11 +79,14 @@ async function readModelResponse(response) {
 }
 
 async function generate(provider, sources, signal) {
+  return generateJson(provider, generationMessages(sources), signal);
+}
+
+export async function generateJson(provider, messages, signal, tokenLimit = 2000) {
   const usesResponses = /\/responses\/?$/.test(new URL(provider.url).pathname);
-  const messages = generationMessages(sources);
   const request = usesResponses
-    ? { instructions: messages[0].content, input: messages[1].content, max_output_tokens: 2000, store: false }
-    : { max_tokens: 2000, messages };
+    ? { instructions: messages[0].content, input: messages[1].content, max_output_tokens: tokenLimit, store: false }
+    : { max_tokens: tokenLimit, messages };
   const response = await fetch(provider.url, {
     method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
     headers: { Authorization: `Bearer ${provider.apiKey}`, 'Content-Type': 'application/json' },
